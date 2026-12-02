@@ -1,542 +1,481 @@
 import OMAStatements.S_oeis_a276798
+import Mathlib.Data.Fintype.Fin
+import Mathlib.Data.List.GetD
+import Mathlib.Tactic.FinCases
 
-open OMA.S_oeis_a276798
+/-!
+# Partial sums of the Tribonacci indicator and greedy queen coordinates
 
-namespace DSSTrib
+Source: https://oeis.org/A276798
+Credit: @EvenJasikel
+Reference: https://arxiv.org/abs/1907.09120 (Theorem 20)
 
--- =========================================================================
--- Reusable Dekking-Shallit-Sloane (2020) Greedy-Queens / Tribonacci Core
--- =========================================================================
+Each substitution image starts with a zero. The positions of these zeros give
+exactly the gaps in the first coordinate sequence. The same counting argument
+at the second positions of images of zero partitions the positive integers
+between the diagonal differences and sums. Both partitions establish the
+required greedy choices and give the formula for the second coordinate.
+-/
 
-private lemma tribWord_prefix_step : ∀ k : ℕ, tribWord k <+: tribWord (k + 1)
-  | 0 => ⟨[1], rfl⟩
-  | k + 1 => by
-    obtain ⟨t, ht⟩ := tribWord_prefix_step k
-    refine ⟨t.flatMap tribStep, ?_⟩
-    change (tribWord k).flatMap tribStep ++ t.flatMap tribStep = (tribWord (k + 1)).flatMap tribStep
-    rw [← List.flatMap_append, ht]
+open OMA.S_oeis_a276798 (tribStep tribWord trib a Used Forbidden IsGreedyPair)
+open scoped BigOperators
 
-private lemma tribWord_prefix {j k : ℕ} (h : j ≤ k) : tribWord j <+: tribWord k := by
-  induction k, h using Nat.le_induction with
-  | base => exact List.prefix_rfl
-  | succ m _ ih => exact ih.trans (tribWord_prefix_step m)
+namespace TribonacciComplement
 
-private lemma flatMap_tribStep_length_ge (l : List (Fin 3)) :
-    l.length ≤ (l.flatMap tribStep).length := by
-  induction l with
+def tally (c : Fin 3) (n : ℕ) : ℕ :=
+  ∑ i ∈ Finset.range n, if trib i = c then 1 else 0
+
+private theorem expand_stats (w : List (Fin 3)) :
+    (w.flatMap tribStep).length + w.count 2 = 2 * w.length ∧
+      (w.flatMap tribStep).count 0 = w.length ∧
+      (w.flatMap tribStep).count 1 = w.count 0 ∧
+      (w.flatMap tribStep).count 2 = w.count 1 := by
+  induction w with
   | nil => simp
-  | cons c t ih =>
-    simp only [List.flatMap_cons, List.length_append, List.length_cons]
-    have hc : 1 ≤ (tribStep c).length := by fin_cases c <;> decide
-    omega
-
-private lemma tribWord_length_ge : ∀ k : ℕ, k + 1 ≤ (tribWord k).length
-  | 0 => by decide
-  | k + 1 => by
-    have hp : [0] <+: tribWord k := tribWord_prefix (Nat.zero_le k)
-    obtain ⟨t, ht⟩ := hp
-    have hlen : (tribWord k).length = 1 + t.length := by
-      rw [← ht, List.length_append, List.length_singleton]
-    have hstep : (tribWord (k + 1)).length = 2 + (t.flatMap tribStep).length := by
-      change ((tribWord k).flatMap tribStep).length = _
-      rw [← ht, List.flatMap_append, List.length_append]
-      rfl
-    have hge := flatMap_tribStep_length_ge t
-    have ih := tribWord_length_ge k
-    omega
-
-private lemma getD_of_prefix {α : Type*} {l1 l2 : List α} (h : l1 <+: l2) {i : ℕ}
-    (hi : i < l1.length) (d : α) : l2.getD i d = l1.getD i d := by
-  obtain ⟨t, rfl⟩ := h
-  simp [List.getD_eq_getElem?_getD, List.getElem?_append_left hi]
-
-private lemma tribWord_getD_eq {n k : ℕ} (h : n ≤ k) : (tribWord k).getD n 0 = trib n := by
-  unfold trib
-  exact getD_of_prefix (tribWord_prefix h) (by have := tribWord_length_ge n; omega) 0
-
-private def pref (m : ℕ) : List (Fin 3) :=
-  List.ofFn fun i : Fin m => trib i.1
-
-private lemma pref_length (m : ℕ) : (pref m).length = m := by
-  simp [pref]
-
-private lemma pref_eq_take {m k : ℕ} (h : m ≤ k) : pref m = (tribWord k).take m := by
-  have hlen : m ≤ (tribWord k).length := by have := tribWord_length_ge k; omega
-  apply List.ext_getElem
-  · simp [pref, hlen]
-  · intro i hi1 hi2
-    have him : i < m := by simpa [pref] using hi1
-    have hiw : i < (tribWord k).length := by omega
-    simp only [pref, List.getElem_ofFn, List.getElem_take]
-    have hget : (tribWord k).getD i 0 = (tribWord k)[i]'hiw := by
-      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hiw]
-    rw [← hget, tribWord_getD_eq (by omega)]
-
-private lemma pref_succ (m : ℕ) : pref (m + 1) = pref m ++ [trib m] := by
-  apply List.ext_getElem
-  · simp [pref]
-  · intro i hi1 hi2
-    simp only [pref, List.length_ofFn] at hi1
-    simp only [pref, List.getElem_ofFn]
-    by_cases him : i < m
-    · rw [List.getElem_append_left (by simp [him])]
-      simp
-    · have hieq : i = m := by omega
-      subst hieq
-      rw [List.getElem_append_right (by simp)]
-      simp
-
-private def L (m : ℕ) : ℕ :=
-  ((pref m).flatMap tribStep).length
-
-private lemma pref_flatMap_eq_pref_L (m : ℕ) : (pref m).flatMap tribStep = pref (L m) := by
-  let k := max m (L m)
-  have hmk : m ≤ k := le_max_left _ _
-  have hLk : L m ≤ k := le_max_right _ _
-  have hpref1 : pref m <+: tribWord k := by
-    rw [pref_eq_take hmk]
-    exact List.take_prefix m (tribWord k)
-  obtain ⟨t, ht⟩ := hpref1
-  have hpref2 : (pref m).flatMap tribStep <+: tribWord (k + 1) := by
-    refine ⟨t.flatMap tribStep, ?_⟩
-    change (pref m).flatMap tribStep ++ t.flatMap tribStep = (tribWord k).flatMap tribStep
-    rw [← List.flatMap_append, ht]
-  have htake : (pref m).flatMap tribStep = (tribWord (k + 1)).take (L m) := by
-    obtain ⟨s, hs⟩ := hpref2
-    rw [← hs]
-    exact (List.take_left' (rfl : ((pref m).flatMap tribStep).length = L m)).symm
-  rw [htake, ← pref_eq_take (by omega : L m ≤ k + 1)]
-
-private def cnt (a : Fin 3) (m : ℕ) : ℕ :=
-  (pref m).count a
-
-private lemma cnt_zero (a : Fin 3) : cnt a 0 = 0 := rfl
-
-private lemma cnt_succ (a : Fin 3) (m : ℕ) :
-    cnt a (m + 1) = cnt a m + (if trib m = a then 1 else 0) := by
-  unfold cnt
-  rw [pref_succ, List.count_append, List.count_singleton]
-  by_cases h : trib m = a <;> simp [h]
-
-private lemma cnt_sum (m : ℕ) : cnt 0 m + cnt 1 m + cnt 2 m = m := by
-  induction m with
-  | zero => rfl
-  | succ m ih =>
-    rw [cnt_succ, cnt_succ, cnt_succ]
-    generalize trib m = c
-    fin_cases c <;> simp <;> omega
-
-private lemma flatMap_tribStep_stats (u : List (Fin 3)) :
-    (u.flatMap tribStep).length = u.length + u.count 0 + u.count 1 ∧
-    (u.flatMap tribStep).count 0 = u.length ∧
-    (u.flatMap tribStep).count 1 = u.count 0 ∧
-    (u.flatMap tribStep).count 2 = u.count 1 := by
-  induction u with
-  | nil => simp
-  | cons c t ih =>
-    rcases ih with ⟨hlen, h0, h1, h2⟩
-    have hc_len : (tribStep c).length = 1 + (if c == 0 then 1 else 0) + (if c == 1 then 1 else 0) := by
-      fin_cases c <;> decide
-    have hc_0 : (tribStep c).count 0 = 1 := by fin_cases c <;> decide
-    have hc_1 : (tribStep c).count 1 = if c == 0 then 1 else 0 := by fin_cases c <;> decide
-    have hc_2 : (tribStep c).count 2 = if c == 1 then 1 else 0 := by fin_cases c <;> decide
-    simp only [List.flatMap_cons, List.length_append, List.count_append, List.length_cons,
-      List.count_cons, hc_len, hc_0, hc_1, hc_2]
-    omega
-
-private lemma L_eq (m : ℕ) : L m = m + cnt 0 m + cnt 1 m := by
-  have h := (flatMap_tribStep_stats (pref m)).1
-  simpa [L, cnt, pref_length] using h
-
-private lemma cnt0_L (m : ℕ) : cnt 0 (L m) = m := by
-  have h := (flatMap_tribStep_stats (pref m)).2.1
-  unfold cnt
-  rw [← pref_flatMap_eq_pref_L, h, pref_length]
-
-private lemma cnt1_L (m : ℕ) : cnt 1 (L m) = cnt 0 m := by
-  have h := (flatMap_tribStep_stats (pref m)).2.2.1
-  unfold cnt
-  rw [← pref_flatMap_eq_pref_L, h]
-
-private lemma cnt2_L (m : ℕ) : cnt 2 (L m) = cnt 1 m := by
-  have h := (flatMap_tribStep_stats (pref m)).2.2.2
-  unfold cnt
-  rw [← pref_flatMap_eq_pref_L, h]
-
-private lemma pref_L_succ (m : ℕ) : pref (L (m + 1)) = pref (L m) ++ tribStep (trib m) := by
-  rw [← pref_flatMap_eq_pref_L, ← pref_flatMap_eq_pref_L, pref_succ, List.flatMap_append]
-  simp
-
-private lemma L_succ (m : ℕ) : L (m + 1) = L m + (tribStep (trib m)).length := by
-  have h := congrArg List.length (pref_L_succ m)
-  simpa [pref_length] using h
-
-private lemma tribStep_len_pos (c : Fin 3) : 1 ≤ (tribStep c).length := by
-  fin_cases c <;> decide
-
-private lemma tribStep_len_le (c : Fin 3) : (tribStep c).length ≤ 2 := by
-  fin_cases c <;> decide
-
-private lemma tribStep_head (c : Fin 3) : (tribStep c)[0]'(by have := tribStep_len_pos c; omega) = 0 := by
-  fin_cases c <;> decide
-
-private lemma trib_L (m : ℕ) : trib (L m) = 0 := by
-  have hstep : 0 < (tribStep (trib m)).length := by have := tribStep_len_pos (trib m); omega
-  have hlt : L m < (pref (L (m + 1))).length := by
-    rw [pref_length, L_succ]; omega
-  have h1 : (pref (L (m + 1)))[L m]'hlt = trib (L m) := by simp [pref]
-  have h2 : (pref (L (m + 1)))[L m]'hlt = (tribStep (trib m))[0]'hstep := by
-    have hidx : (pref (L m) ++ tribStep (trib m))[L m]'(by simpa [pref_length, L_succ] using hlt) =
-        (tribStep (trib m))[0]'hstep := by
-      rw [List.getElem_append_right (by simp [pref_length])]
-      simp [pref_length]
-    rw [← hidx]
-    congr 1
-    exact pref_L_succ m
-  rw [← h1, h2, tribStep_head]
-
-private lemma trib_L_add_one {m : ℕ} (hne : trib m ≠ 2) :
-    trib (L m + 1) = if trib m = 0 then 1 else 2 := by
-  have hstep_aux : ∀ c : Fin 3, c ≠ 2 → 1 < (tribStep c).length := by
-    intro c hc; fin_cases c <;> simp_all [tribStep]
-  have hval_aux : ∀ (c : Fin 3) (hc : c ≠ 2),
-      (tribStep c)[1]'(hstep_aux c hc) = if c = 0 then 1 else 2 := by
-    intro c hc
-    fin_cases c
-    · rfl
-    · rfl
-    · exact absurd rfl hc
-  have hstep : 1 < (tribStep (trib m)).length := hstep_aux (trib m) hne
-  have hlt : L m + 1 < (pref (L (m + 1))).length := by
-    rw [pref_length, L_succ]; omega
-  have h1 : (pref (L (m + 1)))[L m + 1]'hlt = trib (L m + 1) := by simp [pref]
-  have h2 : (pref (L (m + 1)))[L m + 1]'hlt = (tribStep (trib m))[1]'hstep := by
-    have hidx : (pref (L m) ++ tribStep (trib m))[L m + 1]'(by
-        simpa [pref_length, L_succ] using hlt) = (tribStep (trib m))[1]'hstep := by
-      rw [List.getElem_append_right (by simp [pref_length])]
-      simp [pref_length]
-    rw [← hidx]
-    congr 1
-    exact pref_L_succ m
-  rw [← h1, h2, hval_aux (trib m) hne]
-
-private lemma L_zero : L 0 = 0 := rfl
-
-private lemma L_strictMono : StrictMono L := by
-  refine strictMono_nat_of_lt_succ fun m => ?_
-  rw [L_succ]
-  have := tribStep_len_pos (trib m)
-  omega
-
-private lemma le_L (m : ℕ) : m ≤ L m := by
-  rw [L_eq]; omega
-
-private lemma exists_L_interval (i : ℕ) : ∃ m : ℕ, L m ≤ i ∧ i < L (m + 1) := by
-  induction i with
-  | zero =>
-    refine ⟨0, by simp [L_zero], ?_⟩
-    have := L_strictMono (Nat.zero_lt_one)
-    simpa [L_zero] using this
-  | succ i ih =>
-    obtain ⟨m, h1, h2⟩ := ih
-    by_cases hlt : i + 1 < L (m + 1)
-    · exact ⟨m, by omega, hlt⟩
-    · have heq : i + 1 = L (m + 1) := by omega
-      exact ⟨m + 1, by omega, by rw [heq]; exact L_strictMono (Nat.lt_succ_self (m + 1))⟩
-
-private lemma trib_eq_zero_iff (i : ℕ) : trib i = 0 ↔ ∃ m : ℕ, i = L m := by
-  constructor
-  · intro h0
-    obtain ⟨m, h1, h2⟩ := exists_L_interval i
-    rw [L_succ] at h2
-    have hlen : (tribStep (trib m)).length ≤ 2 := tribStep_len_le (trib m)
-    rcases eq_or_lt_of_le h1 with rfl | hgt
-    · exact ⟨m, rfl⟩
-    · have hieq : i = L m + 1 := by omega
-      have hne2 : trib m ≠ 2 := by
-        intro h2m
-        rw [h2m] at h2
-        simp [tribStep] at h2
-        omega
-      have hval := trib_L_add_one hne2
-      rw [← hieq, h0] at hval
-      split_ifs at hval <;> exact absurd hval (by decide)
-  · rintro ⟨m, rfl⟩
-    exact trib_L m
-
-private lemma trib_eq_one_iff (i : ℕ) : trib i = 1 ↔ ∃ m : ℕ, i = L (L m) + 1 := by
-  constructor
-  · intro h1
-    obtain ⟨k, hk1, hk2⟩ := exists_L_interval i
-    rw [L_succ] at hk2
-    have hlen : (tribStep (trib k)).length ≤ 2 := tribStep_len_le (trib k)
-    rcases eq_or_lt_of_le hk1 with rfl | hgt
-    · rw [trib_L] at h1
-      exact absurd h1 (by decide)
-    · have hieq : i = L k + 1 := by omega
-      have hne2 : trib k ≠ 2 := by
-        intro h2k
-        rw [h2k] at hk2
-        simp [tribStep] at hk2
-        omega
-      have hval := trib_L_add_one hne2
-      rw [← hieq, h1] at hval
-      have hk0 : trib k = 0 := by
-        by_contra hne0
-        rw [if_neg hne0] at hval
-        exact absurd hval (by decide)
-      obtain ⟨m, rfl⟩ := (trib_eq_zero_iff k).mp hk0
-      exact ⟨m, hieq⟩
-  · rintro ⟨m, rfl⟩
-    have h0 : trib (L m) = 0 := trib_L m
-    have hval := trib_L_add_one (m := L m) (by rw [h0]; decide)
-    simpa [h0] using hval
-
--- Explicit closed-form greedy sequences X0, Y0, D0, S0
-def X0 (n : ℕ) : ℕ := if n = 0 then 0 else n + cnt 0 (n - 1)
-def Y0 (n : ℕ) : ℕ := if n = 0 then 0 else 2 * n + cnt 0 (n - 1) + cnt 1 (n - 1)
-def D0 (n : ℕ) : ℕ := if n = 0 then 0 else n + cnt 1 (n - 1)
-def S0 (n : ℕ) : ℕ := if n = 0 then 0 else 3 * n + 2 * cnt 0 (n - 1) + cnt 1 (n - 1)
-
-private lemma X0_succ {n : ℕ} (hn : 1 ≤ n) :
-    X0 (n + 1) = X0 n + (if trib (n - 1) = 0 then 2 else 1) := by
-  have h1 : n ≠ 0 := by omega
-  have h2 : n + 1 ≠ 0 := by omega
-  simp only [X0, h1, h2, ↓reduceIte, Nat.add_sub_cancel]
-  have hsub : n = (n - 1) + 1 := by omega
-  conv_lhs => rw [hsub, cnt_succ]
-  split_ifs <;> omega
-
-private lemma D0_succ {n : ℕ} (hn : 1 ≤ n) :
-    D0 (n + 1) = D0 n + (if trib (n - 1) = 1 then 2 else 1) := by
-  have h1 : n ≠ 0 := by omega
-  have h2 : n + 1 ≠ 0 := by omega
-  simp only [D0, h1, h2, ↓reduceIte, Nat.add_sub_cancel]
-  have hsub : n = (n - 1) + 1 := by omega
-  conv_lhs => rw [hsub, cnt_succ]
-  split_ifs <;> omega
-
-private lemma Y0_sub_X0 {n : ℕ} (hn : 1 ≤ n) : Y0 n - X0 n = D0 n := by
-  have h1 : n ≠ 0 := by omega
-  simp only [X0, Y0, D0, h1, ↓reduceIte]
-  omega
-
-private lemma Y0_add_X0 {n : ℕ} (hn : 1 ≤ n) : Y0 n + X0 n = S0 n := by
-  have h1 : n ≠ 0 := by omega
-  simp only [X0, Y0, S0, h1, ↓reduceIte]
-  omega
-
-private lemma X0_lt_Y0 {n : ℕ} (hn : 1 ≤ n) : X0 n < Y0 n := by
-  have h1 : n ≠ 0 := by omega
-  simp only [X0, Y0, h1, ↓reduceIte]
-  omega
-
-private lemma Y0_eq_X0_skip {m : ℕ} (hm : 1 ≤ m) : Y0 m = X0 (L (m - 1) + 1) + 1 := by
-  have h1 : m ≠ 0 := by omega
-  have h2 : L (m - 1) + 1 ≠ 0 := by omega
-  simp only [Y0, X0, h1, h2, ↓reduceIte, Nat.add_sub_cancel]
-  rw [cnt0_L, L_eq]
-  omega
-
-private lemma S0_eq_D0_skip {m : ℕ} (hm : 1 ≤ m) : S0 m = D0 (L (L (m - 1)) + 2) + 1 := by
-  have h1 : m ≠ 0 := by omega
-  have h2 : L (L (m - 1)) + 2 ≠ 0 := by omega
-  simp only [S0, D0, h1, h2, ↓reduceIte]
-  have hsub : L (L (m - 1)) + 2 - 1 = L (L (m - 1)) + 1 := by omega
-  rw [hsub, cnt_succ, trib_L]
-  simp only [Fin.isValue, zero_ne_one, ↓reduceIte, add_zero, cnt1_L, cnt0_L]
-  rw [L_eq (L (m - 1)), cnt0_L, cnt1_L, L_eq (m - 1)]
-  omega
-
--- Generic complementary skip-partition lemma
-private lemma skip_strictMono {A : ℕ → ℕ} {P : ℕ → Prop} [DecidablePred P]
-    (hstep : ∀ n, 1 ≤ n → A (n + 1) = A n + (if P (n - 1) then 2 else 1))
-    {i j : ℕ} (hi : 1 ≤ i) (hij : i < j) : A i < A j := by
-  induction j, hij using Nat.le_induction with
-  | base =>
-    change A i < A (i + 1)
-    have := hstep i hi
-    split_ifs at this <;> omega
-  | succ m hm ih =>
-    have h1 : 1 ≤ m := by omega
-    have hs := hstep m h1
-    split_ifs at hs <;> omega
-
-private lemma skip_disjoint {A B idx : ℕ → ℕ} {P : ℕ → Prop} [DecidablePred P]
-    (hstep : ∀ n, 1 ≤ n → A (n + 1) = A n + (if P (n - 1) then 2 else 1))
-    (hB : ∀ m, 1 ≤ m → B m = A (idx (m - 1) + 1) + 1)
-    (hP : ∀ m, P (idx m))
-    {n m : ℕ} (hn : 1 ≤ n) (hm : 1 ≤ m) : A n ≠ B m := by
-  rw [hB m hm]
-  set k := idx (m - 1) + 1 with hk_def
-  have hk : 1 ≤ k := by omega
-  have hsucc : A (k + 1) = A k + 2 := by
-    have := hstep k hk
-    have hsub : k - 1 = idx (m - 1) := by omega
-    rw [hsub, if_pos (hP (m - 1))] at this
-    exact this
-  rcases lt_trichotomy n k with hlt | rfl | hgt
-  · have := skip_strictMono hstep hn hlt
-    omega
-  · omega
-  · have hle : k + 1 ≤ n := hgt
-    rcases eq_or_lt_of_le hle with rfl | hgt2
-    · omega
-    · have := skip_strictMono hstep (by omega) hgt2
+  | cons c w ih =>
+    fin_cases c <;>
+      simp [List.flatMap_cons, tribStep] at * <;>
       omega
 
-private lemma skip_cover {A B idx : ℕ → ℕ} {P : ℕ → Prop} [DecidablePred P]
-    (hA1 : A 1 = 1)
-    (hstep : ∀ n, 1 ≤ n → A (n + 1) = A n + (if P (n - 1) then 2 else 1))
-    (hB : ∀ m, 1 ≤ m → B m = A (idx (m - 1) + 1) + 1)
-    (hP : ∀ i, P i → ∃ m, i = idx m)
-    (hidx_ge : ∀ m, m ≤ idx m)
-    {n x : ℕ} (hn : 1 ≤ n) (hx1 : 1 ≤ x) (hxA : x < A n) :
-    (∃ k, 1 ≤ k ∧ k < n ∧ x = A k) ∨ (∃ m, 1 ≤ m ∧ m < n ∧ x = B m) := by
-  induction n, hn using Nat.le_induction with
-  | base => omega
-  | succ n hn ih =>
-    by_cases hlt : x < A n
-    · rcases ih hlt with ⟨k, hk1, hkn, rfl⟩ | ⟨m, hm1, hmn, rfl⟩
-      · exact Or.inl ⟨k, hk1, by omega, rfl⟩
-      · exact Or.inr ⟨m, hm1, by omega, rfl⟩
-    · rcases eq_or_lt_of_le (show A n ≤ x by omega) with rfl | hgt
-      · exact Or.inl ⟨n, hn, by omega, rfl⟩
-      · have hs := hstep n hn
-        have hPn : P (n - 1) := by
-          by_contra hnot
-          rw [if_neg hnot] at hs
-          omega
-        rw [if_pos hPn] at hs
-        have hxeq : x = A n + 1 := by omega
-        obtain ⟨m0, hm0⟩ := hP (n - 1) hPn
-        have hge := hidx_ge m0
-        have hBm : B (m0 + 1) = A n + 1 := by
-          rw [hB (m0 + 1) (by omega), Nat.add_sub_cancel]
-          have : idx m0 + 1 = n := by omega
-          rw [this]
-        exact Or.inr ⟨m0 + 1, by omega, by omega, by omega⟩
+private theorem step_starts_zero (c : Fin 3) : ∃ r, tribStep c = 0 :: r := by
+  fin_cases c <;> simp [tribStep]
 
-private lemma X0_Y0_isGreedyPair : IsGreedyPair X0 Y0 := by
-  refine ⟨rfl, by decide, by decide, fun n hn => ⟨?_, ?_⟩⟩
-  · constructor
-    · refine ⟨by simp [X0, show n ≠ 0 by omega]; omega, ?_⟩
-      rintro (h0 | ⟨k, hk1, hkn, hXk | hYk⟩)
-      · simp [X0, Y0, show n ≠ 0 by omega] at h0
-      · have := skip_strictMono (P := fun i => trib i = 0) (fun m hm => X0_succ hm) hk1 hkn
-        omega
-      · exact skip_disjoint (P := fun i => trib i = 0) (idx := L)
-          (fun m hm => X0_succ hm) (fun m hm => Y0_eq_X0_skip hm) trib_L (by omega) hk1 hYk
-    · intro x ⟨hxpos, hnot⟩
-      by_contra hlt
-      push Not at hlt
-      have hcov := skip_cover (P := fun i => trib i = 0) (idx := L)
-        (by decide) (fun m hm => X0_succ hm) (fun m hm => Y0_eq_X0_skip hm)
-        (fun i hi => (trib_eq_zero_iff i).mp hi) le_L (by omega) hxpos hlt
-      rcases hcov with ⟨k, hk1, hkn, rfl⟩ | ⟨m, hm1, hmn, rfl⟩
-      · exact hnot (Or.inr ⟨k, hk1, hkn, Or.inl rfl⟩)
-      · exact hnot (Or.inr ⟨m, hm1, hmn, Or.inr rfl⟩)
-  · constructor
-    · refine ⟨X0_lt_Y0 (by omega), ?_, ?_⟩
-      · rintro (h0 | ⟨k, hk1, hkn, hXk | hYk⟩)
-        · simp [Y0, show n ≠ 0 by omega] at h0
-        · exact (skip_disjoint (P := fun i => trib i = 0) (idx := L)
-            (fun m hm => X0_succ hm) (fun m hm => Y0_eq_X0_skip hm) trib_L hk1 (by omega)) hXk.symm
-        · have h1 := Y0_eq_X0_skip hk1
-          have h2 := Y0_eq_X0_skip (by omega : 1 ≤ n)
-          have hLlt : L (k - 1) + 1 < L (n - 1) + 1 := by
-            have := L_strictMono (show k - 1 < n - 1 by omega)
-            omega
-          have := skip_strictMono (P := fun i => trib i = 0) (fun m hm => X0_succ hm) (by omega) hLlt
-          omega
-      · rintro ⟨k, hk1, hkn, hDk | hSk⟩
-        · rw [Y0_sub_X0 (by omega), Y0_sub_X0 hk1] at hDk
-          have := skip_strictMono (P := fun i => trib i = 1) (fun m hm => D0_succ hm) hk1 hkn
-          omega
-        · rw [Y0_sub_X0 (by omega), Y0_add_X0 hk1] at hSk
-          have hP : ∀ m, trib (L (L m) + 1) = 1 := fun m => (trib_eq_one_iff _).mpr ⟨m, rfl⟩
-          exact skip_disjoint (P := fun i => trib i = 1) (idx := fun m => L (L m) + 1)
-            (fun m hm => D0_succ hm) (fun m hm => S0_eq_D0_skip hm) hP (by omega) hk1 hSk
-    · intro y ⟨hygt, _, hnotF⟩
-      by_contra hlt
-      push Not at hlt
-      have hd1 : 1 ≤ y - X0 n := by omega
-      have hdlt : y - X0 n < D0 n := by
-        have := Y0_sub_X0 (by omega : 1 ≤ n)
-        omega
-      have hidx_ge : ∀ m, m ≤ L (L m) + 1 := fun m => by
-        have h1 := le_L m
-        have h2 := le_L (L m)
-        omega
-      have hcov := skip_cover (P := fun i => trib i = 1) (idx := fun m => L (L m) + 1)
-        (by decide) (fun m hm => D0_succ hm) (fun m hm => S0_eq_D0_skip hm)
-        (fun i hi => (trib_eq_one_iff i).mp hi) hidx_ge (by omega) hd1 hdlt
-      rcases hcov with ⟨k, hk1, hkn, hEq⟩ | ⟨m, hm1, hmn, hEq⟩
-      · exact hnotF ⟨k, hk1, hkn, Or.inl (by rw [Y0_sub_X0 hk1]; exact hEq)⟩
-      · exact hnotF ⟨m, hm1, hmn, Or.inr (by rw [Y0_add_X0 hm1]; exact hEq)⟩
+private theorem word_starts_zero (n : ℕ) : ∃ r, tribWord n = 0 :: r := by
+  induction n with
+  | zero => exact ⟨[], rfl⟩
+  | succ n ih =>
+    obtain ⟨r, hr⟩ := ih
+    exact ⟨1 :: r.flatMap tribStep, by simp [tribWord, hr, List.flatMap_cons, tribStep]⟩
 
-lemma greedyPair_unique {X Y : ℕ → ℕ} (h : IsGreedyPair X Y) :
-    ∀ n : ℕ, 1 ≤ n → X n = X0 n ∧ Y n = Y0 n := by
-  have h0 := X0_Y0_isGreedyPair
+private theorem word_length (n : ℕ) : n < (tribWord n).length := by
+  induction n with
+  | zero => decide
+  | succ n ih =>
+    obtain ⟨r, hr⟩ := word_starts_zero n
+    have hs := (expand_stats r).2.1
+    have hcount := List.count_le_length (a := (0 : Fin 3)) (l := r.flatMap tribStep)
+    rw [hs] at hcount
+    simp only [hr, List.length_cons] at ih
+    rw [tribWord, hr, List.flatMap_cons]
+    change n + 1 < ([0, 1] ++ r.flatMap tribStep).length
+    simp only [List.length_append, List.length_cons, List.length_nil]
+    omega
+
+private theorem word_prefix_succ (n : ℕ) : tribWord n <+: tribWord (n + 1) := by
+  induction n with
+  | zero => exact ⟨[1], rfl⟩
+  | succ n ih =>
+    obtain ⟨r, hr⟩ := ih
+    exact ⟨r.flatMap tribStep, by
+      change (tribWord n).flatMap tribStep ++ r.flatMap tribStep =
+        (tribWord (n + 1)).flatMap tribStep
+      rw [← List.flatMap_append, hr]⟩
+
+private theorem word_prefix {n m : ℕ} (h : n ≤ m) : tribWord n <+: tribWord m := by
+  induction m, h using Nat.le_induction with
+  | base => exact List.prefix_rfl
+  | succ m hm ih => exact ih.trans (word_prefix_succ m)
+
+private theorem letter_of_iterate {n m : ℕ} (h : n < (tribWord m).length) :
+    trib n = (tribWord m).getD n 0 := by
+  rcases le_total n m with hnm | hmn
+  · obtain ⟨r, hr⟩ := word_prefix hnm
+    rw [trib, ← hr, List.getD_append _ _ _ _ (word_length n)]
+  · obtain ⟨r, hr⟩ := word_prefix hmn
+    rw [trib, ← hr, List.getD_append _ _ _ _ h]
+
+private theorem tally_iterate (c : Fin 3) {n m : ℕ} (h : n ≤ (tribWord m).length) :
+    ((tribWord m).take n).count c = tally c n := by
+  induction n with
+  | zero => simp [tally]
+  | succ n ih =>
+    have hn : n < (tribWord m).length := by omega
+    rw [List.take_succ_eq_append_getElem hn, List.count_append, ih hn.le]
+    simp only [tally, Finset.sum_range_succ]
+    have hget := letter_of_iterate (m := m) hn
+    rw [List.getD_eq_getElem _ _ hn] at hget
+    simp [← hget, List.count_singleton, beq_iff_eq]
+
+private theorem tally_succ (c : Fin 3) (n : ℕ) :
+    tally c (n + 1) = tally c n + (if trib n = c then 1 else 0) := by
+  simp [tally, Finset.sum_range_succ]
+
+private theorem tally_mono (c : Fin 3) : Monotone (tally c) := by
+  apply monotone_nat_of_le_succ
   intro n
-  induction n using Nat.strong_induction_on with
-  | h n ih =>
-    intro hn
-    rcases eq_or_lt_of_le hn with rfl | hn2
-    · exact ⟨by rw [h.2.1]; decide, by rw [h.2.2.1]; decide⟩
-    · have hU : ∀ m, Used X Y n m ↔ Used X0 Y0 n m := by
-        intro m
-        unfold Used
-        rw [h.1, h0.1]
-        constructor
-        · rintro (rfl | ⟨k, hk1, hkn, hEq⟩)
-          · exact Or.inl rfl
-          · obtain ⟨hXk, hYk⟩ := ih k hkn hk1
-            exact Or.inr ⟨k, hk1, hkn, by rwa [← hXk, ← hYk]⟩
-        · rintro (rfl | ⟨k, hk1, hkn, hEq⟩)
-          · exact Or.inl rfl
-          · obtain ⟨hXk, hYk⟩ := ih k hkn hk1
-            exact Or.inr ⟨k, hk1, hkn, by rwa [hXk, hYk]⟩
-      have hF : ∀ d, Forbidden X Y n d ↔ Forbidden X0 Y0 n d := by
-        intro d
-        unfold Forbidden
-        constructor
-        · rintro ⟨k, hk1, hkn, hEq⟩
-          obtain ⟨hXk, hYk⟩ := ih k hkn hk1
-          exact ⟨k, hk1, hkn, by rwa [← hXk, ← hYk]⟩
-        · rintro ⟨k, hk1, hkn, hEq⟩
-          obtain ⟨hXk, hYk⟩ := ih k hkn hk1
-          exact ⟨k, hk1, hkn, by rwa [hXk, hYk]⟩
-      obtain ⟨hX, hY⟩ := h.2.2.2 n hn2
-      obtain ⟨hX0, hY0⟩ := h0.2.2.2 n hn2
-      have hXset : {x : ℕ | 0 < x ∧ ¬ Used X Y n x} = {x : ℕ | 0 < x ∧ ¬ Used X0 Y0 n x} := by
-        ext x; simp [hU]
-      have hXn : X n = X0 n := hX.unique (hXset ▸ hX0)
-      have hYset : {y : ℕ | X n < y ∧ ¬ Used X Y n y ∧ ¬ Forbidden X Y n (y - X n)} =
-          {y : ℕ | X0 n < y ∧ ¬ Used X0 Y0 n y ∧ ¬ Forbidden X0 Y0 n (y - X0 n)} := by
-        ext y; simp [hXn, hU, hF]
-      have hYn : Y n = Y0 n := hY.unique (hYset ▸ hY0)
-      exact ⟨hXn, hYn⟩
-
-
-private lemma cnt2_eq_sum (m : ℕ) :
-    cnt 2 m = ∑ k ∈ Finset.range m, if trib k = 2 then 1 else 0 := by
-  induction m with
-  | zero => simp [cnt_zero]
-  | succ m ih =>
-    rw [cnt_succ, Finset.sum_range_succ, ih]
-
-lemma main_proof :
-    ∀ X Y : ℕ → ℕ, IsGreedyPair X Y → ∀ n : ℕ, 1 ≤ n → 3 * n - Y n = a (n - 1) := by
-  intro X Y h n hn
-  have hY : Y n = Y0 n := (greedyPair_unique h n hn).2
-  have hne : n ≠ 0 := by omega
-  have hsum := cnt_sum (n - 1)
-  have hcnt2 := cnt2_eq_sum (n - 1)
-  rw [hY]
-  simp only [Y0, hne, ↓reduceIte, a, ← hcnt2]
+  rw [tally_succ]
   omega
 
-end DSSTrib
+def zeroPosition (k : ℕ) : ℕ := 2 * k - tally 2 k
 
-theorem OMA.solution : type_of% @OMA.S_oeis_a276798.main := DSSTrib.main_proof
+def expandedPrefix (k : ℕ) : List (Fin 3) := ((tribWord k).take k).flatMap tribStep
+
+private theorem expandedPrefix_stats (k : ℕ) :
+    (expandedPrefix k).length = zeroPosition k ∧
+    (expandedPrefix k).count 0 = k ∧
+    (expandedPrefix k).count 1 = tally 0 k ∧
+    (expandedPrefix k).count 2 = tally 1 k := by
+  let front := (tribWord k).take k
+  have hk := word_length k
+  have hlength : front.length = k := by simp [front, Nat.min_eq_left hk.le]
+  obtain ⟨hl, hzero, hone, htwo⟩ := expand_stats front
+  have htc := tally_iterate 2 (m := k) hk.le
+  change front.count 2 = tally 2 k at htc
+  rw [hlength, htc] at hl
+  have hpos : (front.flatMap tribStep).length = zeroPosition k := by
+    unfold zeroPosition
+    omega
+  exact ⟨hpos, hzero.trans hlength, hone.trans (tally_iterate 0 hk.le),
+    htwo.trans (tally_iterate 1 hk.le)⟩
+
+private theorem expand_word_at (k : ℕ) :
+    ∃ r, tribWord (k + 1) = expandedPrefix k ++ (tribStep (trib k) ++ r) := by
+  let w := tribWord k
+  let front := w.take k
+  have hk : k < w.length := word_length k
+  have hw : w = front ++ (w[k] :: w.drop (k + 1)) := by
+    rw [← List.drop_eq_getElem_cons hk]
+    exact (List.take_append_drop k w).symm
+  have hread := letter_of_iterate (m := k) hk
+  rw [List.getD_eq_getElem _ _ hk] at hread
+  refine ⟨(w.drop (k + 1)).flatMap tribStep, ?_⟩
+  change w.flatMap tribStep = front.flatMap tribStep ++ _
+  calc
+    _ = (front ++ (w[k] :: w.drop (k + 1))).flatMap tribStep := congrArg _ hw
+    _ = _ := by rw [List.flatMap_append, List.flatMap_cons, hread]
+
+private theorem expanded_tally (c : Fin 3) (k : ℕ) :
+    tally c (zeroPosition k) = (expandedPrefix k).count c := by
+  obtain ⟨r, hr⟩ := expand_word_at k
+  have hlen := (expandedPrefix_stats k).1
+  have hbound : zeroPosition k ≤ (tribWord (k + 1)).length := by simp [hr, ← hlen]
+  rw [← tally_iterate c hbound, hr, ← hlen]
+  simp
+
+theorem zeroPosition_spec (k : ℕ) :
+    trib (zeroPosition k) = 0 ∧ tally 0 (zeroPosition k) = k := by
+  obtain ⟨r, hr⟩ := expand_word_at k
+  obtain ⟨t, ht⟩ := step_starts_zero (trib k)
+  rw [ht] at hr
+  have hlen := (expandedPrefix_stats k).1
+  have hp : zeroPosition k < (tribWord (k + 1)).length := by simp [hr, ← hlen]
+  constructor
+  · rw [letter_of_iterate hp, hr, ← hlen, List.getD_append_right _ _ _ _ (le_refl _)]
+    simp
+  · rw [expanded_tally]
+    exact (expandedPrefix_stats k).2.1
+
+def onePosition (k : ℕ) : ℕ := zeroPosition (zeroPosition k) + 1
+
+theorem onePosition_spec (k : ℕ) :
+    trib (onePosition k) = 1 ∧ tally 1 (onePosition k) = k := by
+  let j := zeroPosition k
+  obtain ⟨hj, hjCount⟩ := zeroPosition_spec k
+  change trib j = 0 at hj
+  change tally 0 j = k at hjCount
+  obtain ⟨r, hr⟩ := expand_word_at j
+  rw [hj] at hr
+  have hword : tribWord (j + 1) = expandedPrefix j ++ (0 :: 1 :: r) := hr
+  have hlen := (expandedPrefix_stats j).1
+  have hp : zeroPosition j + 1 < (tribWord (j + 1)).length := by simp [hword, ← hlen]
+  constructor
+  · change trib (zeroPosition j + 1) = 1
+    rw [letter_of_iterate hp, hword, ← hlen, List.getD_append_right _ _ _ _ (by omega)]
+    simp
+  · change tally 1 (zeroPosition j + 1) = k
+    rw [tally_succ, (zeroPosition_spec j).1, expanded_tally, (expandedPrefix_stats j).2.2.1,
+      hjCount]
+    have h01 : (0 : Fin 3) ≠ 1 := by decide
+    simp [h01]
+
+private theorem index_of_letter (c : Fin 3) (position : ℕ → ℕ)
+    (hspec : ∀ k, trib (position k) = c ∧ tally c (position k) = k)
+    {j : ℕ} (hz : trib j = c) : position (tally c j) = j := by
+  let p := position (tally c j)
+  obtain ⟨hp, hc⟩ := hspec (tally c j)
+  change trib p = c at hp
+  change tally c p = tally c j at hc
+  change p = j
+  rcases lt_trichotomy p j with hpj | heq | hjp
+  · have hh := tally_mono c (Nat.succ_le_of_lt hpj)
+    rw [tally_succ, if_pos hp, hc] at hh
+    omega
+  · exact heq
+  · have hh := tally_mono c (Nat.succ_le_of_lt hjp)
+    rw [tally_succ, if_pos hz, ← hc] at hh
+    omega
+
+private theorem tally_le (c : Fin 3) (k : ℕ) : tally c k ≤ k := by
+  induction k with
+  | zero => simp [tally]
+  | succ k ih => rw [tally_succ]; split <;> omega
+
+def lower (n : ℕ) : ℕ := n + tally 0 (n - 1)
+
+def upper (n : ℕ) : ℕ := 3 * n - a (n - 1)
+
+def gapSequence (c : Fin 3) (n : ℕ) : ℕ := n + tally c (n - 1)
+
+private theorem gapSequence_succ (c : Fin 3) {n : ℕ} (hn : 1 ≤ n) :
+    gapSequence c (n + 1) = gapSequence c n + 1 + (if trib (n - 1) = c then 1 else 0) := by
+  unfold gapSequence
+  rw [show n + 1 - 1 = (n - 1) + 1 by omega, tally_succ]
+  omega
+
+private theorem gapSequence_strictMono (c : Fin 3) : StrictMono (gapSequence c) := by
+  apply strictMono_nat_of_lt_succ
+  intro n
+  by_cases hn : n = 0
+  · subst n; simp [gapSequence, tally]
+  · rw [gapSequence_succ c (by omega : 1 ≤ n)]
+    omega
+
+private theorem complement_from_gaps (c : Fin 3) (position other : ℕ → ℕ)
+    (hspec : ∀ k, trib (position k) = c ∧ tally c (position k) = k)
+    (hother : ∀ k, other (k + 1) = gapSequence c (position k + 1) + 1)
+    (m : ℕ) (hm : 0 < m) :
+    (∃ n, 1 ≤ n ∧ gapSequence c n = m) ↔ ¬ ∃ n, 1 ≤ n ∧ other n = m := by
+  constructor
+  · rintro ⟨i, hi, heqᵢ⟩ ⟨n, hn, heqₙ⟩
+    set k := n - 1 with hk
+    have hnk : n = k + 1 := by omega
+    have hgap : gapSequence c (position k + 2) = gapSequence c (position k + 1) + 2 := by
+      rw [show position k + 2 = (position k + 1) + 1 by omega,
+        gapSequence_succ c (by omega), Nat.add_sub_cancel, if_pos (hspec k).1]
+    rw [hnk, hother] at heqₙ
+    by_cases hle : i ≤ position k + 1
+    · have h := (gapSequence_strictMono c).monotone hle
+      omega
+    · have h := (gapSequence_strictMono c).monotone (show position k + 2 ≤ i by omega)
+      omega
+  · intro hmiss
+    have hex : ∃ i, m < gapSequence c i := ⟨m + 1, by unfold gapSequence; omega⟩
+    let i := Nat.find hex
+    have hright : m < gapSequence c i := Nat.find_spec hex
+    have hi : 1 < i := by
+      by_contra! hn
+      have h := (gapSequence_strictMono c).monotone hn
+      have h₀ : gapSequence c 1 = 1 := by simp [gapSequence, tally]
+      omega
+    let k := i - 1
+    have hk : 1 ≤ k := by dsimp [k]; omega
+    have hki : k + 1 = i := by dsimp [k]; omega
+    have hleft : gapSequence c k ≤ m := Nat.le_of_not_gt (Nat.find_min hex (show k < i by omega))
+    by_cases heq : gapSequence c k = m
+    · exact ⟨k, hk, heq⟩
+    · have hstep := gapSequence_succ c hk
+      rw [hki] at hstep
+      have hzero : trib (k - 1) = c := by
+        by_contra hnz
+        rw [if_neg hnz] at hstep
+        omega
+      have hmiddle : gapSequence c k + 1 = m := by
+        rw [if_pos hzero] at hstep
+        omega
+      have hposition := index_of_letter c position hspec hzero
+      have hgap := hother (tally c (k - 1))
+      rw [hposition, show k - 1 + 1 = k by omega, hmiddle] at hgap
+      exact (hmiss ⟨tally c (k - 1) + 1, by omega, hgap⟩).elim
+
+theorem complementary_ranges (m : ℕ) (hm : 0 < m) :
+    (∃ n, 1 ≤ n ∧ lower n = m) ↔ ¬ ∃ n, 1 ≤ n ∧ upper n = m := by
+  apply complement_from_gaps 0 zeroPosition upper zeroPosition_spec _ m hm
+  intro k
+  have h := tally_le 2 k
+  have hcount := (zeroPosition_spec k).2
+  unfold upper gapSequence zeroPosition
+  rw [Nat.add_sub_cancel, Nat.add_sub_cancel]
+  change 3 * (k + 1) - (1 + tally 2 k) = 2 * k - tally 2 k + 1 + tally 0 (zeroPosition k) + 1
+  rw [hcount]
+  omega
+
+private theorem tally_partition (k : ℕ) : tally 0 k + tally 1 k + tally 2 k = k := by
+  induction k with
+  | zero => simp [tally]
+  | succ k ih =>
+    simp only [tally_succ]
+    have hcases : trib k = 0 ∨ trib k = 1 ∨ trib k = 2 := by
+      generalize trib k = c
+      fin_cases c <;> decide
+    have h01 : (0 : Fin 3) ≠ 1 := by decide
+    have h02 : (0 : Fin 3) ≠ 2 := by decide
+    have h12 : (1 : Fin 3) ≠ 2 := by decide
+    rcases hcases with h | h | h <;>
+      simp [h, h01, h02, h12, Ne.symm h01, Ne.symm h02, Ne.symm h12] <;> omega
+
+private theorem double_zeroPosition (k : ℕ) :
+    zeroPosition (zeroPosition k) = 3 * k + tally 0 k - tally 2 k := by
+  change 2 * zeroPosition k - tally 2 (zeroPosition k) = _
+  rw [expanded_tally, (expandedPrefix_stats k).2.2.2]
+  have hpart := tally_partition k
+  have hbound := tally_le 2 k
+  unfold zeroPosition
+  omega
+
+private theorem difference_value {n : ℕ} (hn : 1 ≤ n) :
+    upper n - lower n = gapSequence 1 n := by
+  have hpart := tally_partition (n - 1)
+  change (3 * n - (1 + tally 2 (n - 1))) - (n + tally 0 (n - 1)) = n + tally 1 (n - 1)
+  omega
+
+def diagonalSum (n : ℕ) : ℕ := upper n + lower n
+
+theorem diagonal_complement (m : ℕ) (hm : 0 < m) :
+    (∃ n, 1 ≤ n ∧ gapSequence 1 n = m) ↔ ¬ ∃ n, 1 ≤ n ∧ diagonalSum n = m := by
+  apply complement_from_gaps 1 onePosition diagonalSum onePosition_spec _ m hm
+  intro k
+  have hc := (onePosition_spec k).2
+  have hpos : onePosition k = (3 * k + tally 0 k - tally 2 k) + 1 := by
+    rw [onePosition, double_zeroPosition]
+  have hbound := tally_le 2 k
+  unfold diagonalSum upper lower gapSequence
+  rw [Nat.add_sub_cancel, Nat.add_sub_cancel]
+  change 3 * (k + 1) - (1 + tally 2 k) + (k + 1 + tally 0 k) =
+    onePosition k + 1 + tally 1 (onePosition k) + 1
+  rw [hc, hpos]
+  omega
+
+private theorem upper_strictMono : StrictMono upper := by
+  apply strictMono_nat_of_lt_succ
+  intro k
+  cases k with
+  | zero => decide
+  | succ k =>
+    change 3 * (k + 1) - (1 + tally 2 k) < 3 * (k + 1 + 1) - (1 + tally 2 (k + 1))
+    rw [tally_succ]
+    have h := tally_le 2 k
+    split <;> omega
+
+private theorem diagonalSum_mono : Monotone diagonalSum := by
+  intro i j h
+  exact Nat.add_le_add (upper_strictMono.monotone h) ((gapSequence_strictMono 0).monotone h)
+
+theorem proposed_difference_allowed (n : ℕ) (hn : 2 ≤ n) :
+    ¬ Forbidden lower upper n (upper n - lower n) := by
+  rintro ⟨k, hk, hkn, hdiff | hsum⟩
+  · rw [difference_value (by omega : 1 ≤ n), difference_value hk] at hdiff
+    exact (ne_of_lt (gapSequence_strictMono 1 hkn)) hdiff.symm
+  · rw [difference_value (by omega : 1 ≤ n)] at hsum
+    have hpos : 0 < gapSequence 1 n := by unfold gapSequence; omega
+    exact (diagonal_complement _ hpos).mp ⟨n, by omega, rfl⟩ ⟨k, hk, hsum.symm⟩
+
+theorem smaller_difference_forbidden (n y : ℕ) (hn : 2 ≤ n)
+    (hlo : lower n < y) (hhi : y < upper n) :
+    Forbidden lower upper n (y - lower n) := by
+  let d := y - lower n
+  have hd : 0 < d := by dsimp [d]; omega
+  have hdD : d < gapSequence 1 n := by
+    rw [← difference_value (by omega : 1 ≤ n)]
+    dsimp [d]
+    omega
+  by_cases hv : ∃ k, 1 ≤ k ∧ diagonalSum k = d
+  · obtain ⟨k, hk, heq⟩ := hv
+    have hkn : k < n := by
+      by_contra! hnle
+      have h := diagonalSum_mono hnle
+      rw [heq] at h
+      change upper n + lower n ≤ d at h
+      dsimp [d] at h
+      omega
+    exact ⟨k, hk, hkn, Or.inr heq.symm⟩
+  · obtain ⟨k, hk, heq⟩ := (diagonal_complement d hd).mpr hv
+    have hkn : k < n := by
+      by_contra! hnle
+      have h := (gapSequence_strictMono 1).monotone hnle
+      omega
+    exact ⟨k, hk, hkn, Or.inl (heq.symm.trans (difference_value hk).symm)⟩
+
+private theorem greedyPair_unique {X Y U V : ℕ → ℕ}
+    (hXY : IsGreedyPair X Y) (hUV : IsGreedyPair U V) {n : ℕ} (hn : 1 ≤ n) :
+    X n = U n ∧ Y n = V n := by
+  rcases hXY with ⟨hY0, hX1, hY1, hXY⟩
+  rcases hUV with ⟨hV0, hU1, hV1, hUV⟩
+  induction n using Nat.strong_induction_on with
+  | h n ih =>
+    by_cases h : n = 1
+    · subst n
+      exact ⟨hX1.trans hU1.symm, hY1.trans hV1.symm⟩
+    have hn2 : 2 ≤ n := by omega
+    have hu (m : ℕ) : Used X Y n m ↔ Used U V n m := by
+      unfold Used
+      rw [hY0, hV0]
+      refine or_congr Iff.rfl ?_
+      apply exists_congr
+      intro k
+      by_cases hk : 1 ≤ k ∧ k < n
+      · obtain ⟨he₁, he₂⟩ := ih k hk.2 hk.1
+        rw [he₁, he₂]
+      · constructor <;> rintro ⟨h₁, h₂, _⟩ <;> exact (hk ⟨h₁, h₂⟩).elim
+    have hf (m : ℕ) : Forbidden X Y n m ↔ Forbidden U V n m := by
+      unfold Forbidden
+      apply exists_congr
+      intro k
+      by_cases hk : 1 ≤ k ∧ k < n
+      · obtain ⟨he₁, he₂⟩ := ih k hk.2 hk.1
+        rw [he₁, he₂]
+      · constructor <;> rintro ⟨h₁, h₂, _⟩ <;> exact (hk ⟨h₁, h₂⟩).elim
+    have hxSet : {x : ℕ | 0 < x ∧ ¬ Used X Y n x} = {x : ℕ | 0 < x ∧ ¬ Used U V n x} := by
+      ext x
+      simp only [Set.mem_ofPred_eq, hu]
+    have hx := IsLeast.unique (hxSet ▸ (hXY n hn2).1) (hUV n hn2).1
+    have hySet : {y : ℕ | X n < y ∧ ¬ Used X Y n y ∧ ¬ Forbidden X Y n (y - X n)} =
+        {y : ℕ | U n < y ∧ ¬ Used U V n y ∧ ¬ Forbidden U V n (y - U n)} := by
+      ext y
+      simp only [Set.mem_ofPred_eq, hx, hu, hf]
+    exact ⟨hx, IsLeast.unique (hySet ▸ (hXY n hn2).2) (hUV n hn2).2⟩
+
+private theorem lower_lt_upper {n : ℕ} (hn : 1 ≤ n) : lower n < upper n := by
+  have h := difference_value hn
+  have hpositive : 0 < gapSequence 1 n := by unfold gapSequence; omega
+  omega
+
+private theorem candidates_are_greedy : OMA.S_oeis_a276798.IsGreedyPair lower upper := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  intro m hm
+  have hU : StrictMono lower := gapSequence_strictMono 0
+  have hUpos : 0 < lower m := by unfold lower; omega
+  have hUV : lower m < upper m := lower_lt_upper (by omega)
+  have hVpos := hUpos.trans hUV
+  have hUunused : ¬ Used lower upper m (lower m) := by
+    rintro (hzero | ⟨k, hk, hkm, heq | heq⟩)
+    · exact (ne_of_gt hUpos) hzero
+    · exact (ne_of_lt (hU hkm)) heq.symm
+    · exact (complementary_ranges _ hUpos).mp ⟨m, by omega, rfl⟩ ⟨k, hk, heq.symm⟩
+  have hVunused : ¬ Used lower upper m (upper m) := by
+    rintro (hzero | ⟨k, hk, hkm, heq | heq⟩)
+    · exact (ne_of_gt hVpos) hzero
+    · exact (complementary_ranges _ hVpos).mp ⟨k, hk, heq.symm⟩ ⟨m, by omega, rfl⟩
+    · exact (ne_of_lt (upper_strictMono hkm)) heq.symm
+  refine ⟨⟨⟨hUpos, hUunused⟩, ?_⟩,
+    ⟨⟨hUV, hVunused, proposed_difference_allowed m hm⟩, ?_⟩⟩
+  · intro x hx
+    by_contra! hlt
+    change 0 < x ∧ ¬ Used lower upper m x at hx
+    by_cases hy : ∃ k, 1 ≤ k ∧ upper k = x
+    · obtain ⟨k, hk, heq⟩ := hy
+      have hkm : k < m := by
+        by_contra! hle
+        have hbound := upper_strictMono.monotone hle
+        rw [heq] at hbound
+        exact (not_le_of_gt (hlt.trans hUV)) hbound
+      exact hx.2 (Or.inr ⟨k, hk, hkm, Or.inr heq.symm⟩)
+    · obtain ⟨k, hk, heq⟩ := (complementary_ranges x hx.1).mpr hy
+      have hkm : k < m := by
+        by_contra! hle
+        exact (not_le_of_gt hlt) (heq ▸ hU.monotone hle)
+      exact hx.2 (Or.inr ⟨k, hk, hkm, Or.inl heq.symm⟩)
+  · intro y hy
+    by_contra! hlt
+    exact hy.2.2 (smaller_difference_forbidden m y hm hy.1 hlt)
+
+theorem tribonacci_coordinates_solve : type_of% @OMA.S_oeis_a276798.main := by
+  intro X Y hXY n hn
+  rw [(greedyPair_unique hXY candidates_are_greedy hn).2]
+  change 3 * n - (3 * n - (1 + tally 2 (n - 1))) = 1 + tally 2 (n - 1)
+  have h := tally_le 2 (n - 1)
+  omega
+
+end TribonacciComplement
+
+theorem OMA.solution : type_of% @OMA.S_oeis_a276798.main := by
+  exact TribonacciComplement.tribonacci_coordinates_solve
