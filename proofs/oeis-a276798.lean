@@ -52,13 +52,10 @@ private theorem word_length (n : ℕ) : n < (tribWord n).length := by
   | zero => decide
   | succ n ih =>
     obtain ⟨r, hr⟩ := word_starts_zero n
-    have hs := (expand_stats r).2.1
-    have hcount := List.count_le_length (a := (0 : Fin 3)) (l := r.flatMap tribStep)
-    rw [hs] at hcount
-    simp only [hr, List.length_cons] at ih
-    rw [tribWord, hr, List.flatMap_cons]
-    change n + 1 < ([0, 1] ++ r.flatMap tribStep).length
-    simp only [List.length_append, List.length_cons, List.length_nil]
+    have hlen := List.count_le_length (a := (0 : Fin 3)) (l := r.flatMap tribStep)
+    rw [(expand_stats r).2.1] at hlen
+    simp only [tribWord, hr, List.flatMap_cons, tribStep, List.length_append,
+      List.length_cons, List.length_nil] at ih ⊢
     omega
 
 private theorem word_prefix_succ (n : ℕ) : tribWord n <+: tribWord (n + 1) := by
@@ -115,18 +112,12 @@ private theorem expandedPrefix_stats (k : ℕ) :
     (expandedPrefix k).count 0 = k ∧
     (expandedPrefix k).count 1 = tally 0 k ∧
     (expandedPrefix k).count 2 = tally 1 k := by
-  let front := (tribWord k).take k
-  have hk := word_length k
-  have hlength : front.length = k := by simp [front, Nat.min_eq_left hk.le]
-  obtain ⟨hl, hzero, hone, htwo⟩ := expand_stats front
-  have htc := tally_iterate 2 (m := k) hk.le
-  change front.count 2 = tally 2 k at htc
-  rw [hlength, htc] at hl
-  have hpos : (front.flatMap tribStep).length = zeroPosition k := by
-    unfold zeroPosition
-    omega
-  exact ⟨hpos, hzero.trans hlength, hone.trans (tally_iterate 0 hk.le),
-    htwo.trans (tally_iterate 1 hk.le)⟩
+  have hk := (word_length k).le
+  have hlen : ((tribWord k).take k).length = k := by simp [Nat.min_eq_left hk]
+  obtain ⟨hl, hzero, hone, htwo⟩ := expand_stats ((tribWord k).take k)
+  rw [hlen, tally_iterate 2 hk] at hl
+  exact ⟨by unfold expandedPrefix zeroPosition; omega, hzero.trans hlen,
+    hone.trans (tally_iterate 0 hk), htwo.trans (tally_iterate 1 hk)⟩
 
 private theorem expand_word_at (k : ℕ) :
     ∃ r, tribWord (k + 1) = expandedPrefix k ++ (tribStep (trib k) ++ r) := by
@@ -294,14 +285,8 @@ private theorem tally_partition (k : ℕ) : tally 0 k + tally 1 k + tally 2 k = 
   | zero => simp [tally]
   | succ k ih =>
     simp only [tally_succ]
-    have hcases : trib k = 0 ∨ trib k = 1 ∨ trib k = 2 := by
-      generalize trib k = c
-      fin_cases c <;> decide
-    have h01 : (0 : Fin 3) ≠ 1 := by decide
-    have h02 : (0 : Fin 3) ≠ 2 := by decide
-    have h12 : (1 : Fin 3) ≠ 2 := by decide
-    rcases hcases with h | h | h <;>
-      simp [h, h01, h02, h12, Ne.symm h01, Ne.symm h02, Ne.symm h12] <;> omega
+    generalize trib k = c
+    fin_cases c <;> simp [Fin.ext_iff] <;> omega
 
 private theorem double_zeroPosition (k : ℕ) :
     zeroPosition (zeroPosition k) = 3 * k + tally 0 k - tally 2 k := by
@@ -396,24 +381,16 @@ private theorem greedyPair_unique {X Y U V : ℕ → ℕ}
     · subst n
       exact ⟨hX1.trans hU1.symm, hY1.trans hV1.symm⟩
     have hn2 : 2 ≤ n := by omega
+    have hprior (P : ℕ → ℕ → Prop) :
+        (∃ k, 1 ≤ k ∧ k < n ∧ P (X k) (Y k)) ↔ ∃ k, 1 ≤ k ∧ k < n ∧ P (U k) (V k) :=
+      exists_congr fun k => and_congr_right fun hk => and_congr_right fun hkn => by
+        rw [(ih k hkn hk).1, (ih k hkn hk).2]
     have hu (m : ℕ) : Used X Y n m ↔ Used U V n m := by
       unfold Used
       rw [hY0, hV0]
-      refine or_congr Iff.rfl ?_
-      apply exists_congr
-      intro k
-      by_cases hk : 1 ≤ k ∧ k < n
-      · obtain ⟨he₁, he₂⟩ := ih k hk.2 hk.1
-        rw [he₁, he₂]
-      · constructor <;> rintro ⟨h₁, h₂, _⟩ <;> exact (hk ⟨h₁, h₂⟩).elim
-    have hf (m : ℕ) : Forbidden X Y n m ↔ Forbidden U V n m := by
-      unfold Forbidden
-      apply exists_congr
-      intro k
-      by_cases hk : 1 ≤ k ∧ k < n
-      · obtain ⟨he₁, he₂⟩ := ih k hk.2 hk.1
-        rw [he₁, he₂]
-      · constructor <;> rintro ⟨h₁, h₂, _⟩ <;> exact (hk ⟨h₁, h₂⟩).elim
+      exact or_congr Iff.rfl (hprior fun x y => m = x ∨ m = y)
+    have hf (m : ℕ) : Forbidden X Y n m ↔ Forbidden U V n m :=
+      hprior fun x y => m = y - x ∨ m = y + x
     have hxSet : {x : ℕ | 0 < x ∧ ¬ Used X Y n x} = {x : ℕ | 0 < x ∧ ¬ Used U V n x} := by
       ext x
       simp only [Set.mem_ofPred_eq, hu]
